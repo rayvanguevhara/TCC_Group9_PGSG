@@ -1,10 +1,17 @@
-"""Server-side asynchronous optimizers and staleness mitigation methods (Phase 2).
+"""Server-side asynchronous optimizers and staleness mitigation trainers."""
 
-Planned modules:
-- Server-side Adam (shared moments, bias correction with server step s + 1)
-- PGSG-Adam (group-specific exponential gating h_k(tau) = exp(-lambda_k * tau))
-- Globally staleness-scaled Adam, Adam-GA, inverse-age baseline, dynamic adjustment,
-  and constant per-group multiplier ablations
-"""
+from .server_adam import (
+    ASYNC_MODES,
+    FUNCTIONAL_GROUPS,
+    SYNC_MODES,
+    VALID_MODES,
+    ServerAdamTrainer,
+)
 
-__all__: list[str] = []
+__all__ = [
+    "ASYNC_MODES",
+    "FUNCTIONAL_GROUPS",
+    "SYNC_MODES",
+    "VALID_MODES",
+    "ServerAdamTrainer",
+]
