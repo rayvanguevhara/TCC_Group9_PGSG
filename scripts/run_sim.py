@@ -226,22 +226,29 @@ def evaluate_loader(
     loader: TrafficDataLoader,
     scaler: StandardScaler,
     device: torch.device,
+    use_amp: bool = False,
 ) -> dict[str, Any]:
     """Evaluate model in eval() mode; report horizons 3, 6, 12 and unweighted Average (1-12) with MAPE%."""
     model.eval()
     preds_list: list[torch.Tensor] = []
     labels_list: list[torch.Tensor] = []
+    amp_enabled = bool(use_amp) and (device.type == "cuda")
 
     with torch.no_grad():
         for x_b, y_b in loader.get_iterator():
             x_model, y_speed = prepare_batch(x_b, y_b, device=device)
-            out = model(x_model)  # single internal padding only
-            preds_mph = scaler.inverse_transform(out.squeeze(-1))  # NEVER inverse_transform y_speed
-            preds_list.append(preds_mph.detach().cpu())
-            labels_list.append(y_speed.detach().cpu())
+            if amp_enabled:
+                with torch.amp.autocast("cuda", dtype=torch.float16):
+                    out = model(x_model)  # single internal padding only
+                preds_mph = scaler.inverse_transform(out.float().squeeze(-1))
+            else:
+                out = model(x_model)  # single internal padding only
+                preds_mph = scaler.inverse_transform(out.squeeze(-1))  # NEVER inverse_transform y_speed
+            preds_list.append(preds_mph.detach())
+            labels_list.append(y_speed.detach())
 
-    all_preds = torch.cat(preds_list, dim=0)
-    all_labels = torch.cat(labels_list, dim=0)
+    all_preds = torch.cat(preds_list, dim=0).cpu()
+    all_labels = torch.cat(labels_list, dim=0).cpu()
     full = compute_horizon_metrics(
         all_preds,
         all_labels,
@@ -299,6 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sync_baseline_val_mae", type=float, default=None)
     p.add_argument("--resume", action="store_true", help="Skip run if <run_id>_summary.json already exists")
     p.add_argument("--max_train_batches", type=int, default=None, help="Cap batches per epoch (smoke test)")
+    p.add_argument("--amp", action="store_true", default=False, help="Enable FP16 autocast on CUDA")
     p.add_argument("--device", type=str, default="auto")
     return p
 
@@ -316,6 +324,9 @@ def run_sim(args: argparse.Namespace, skip_test: bool = False) -> dict[str, Any]
 
     set_all_seeds(args.seed)
     device = resolve_device(args.device)
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.set_float32_matmul_precision("high")
     manifest_path = write_env_manifest(out_dir, device)
 
     data = load_dataset(args.data_dir, batch_size=args.batch_size)
@@ -339,6 +350,7 @@ def run_sim(args: argparse.Namespace, skip_test: bool = False) -> dict[str, Any]
             seed=args.seed,
         )
 
+    use_amp = bool(getattr(args, "amp", False))
     trainer = ServerAdamTrainer(
         model=model,
         scaler=scaler,
@@ -353,6 +365,8 @@ def run_sim(args: argparse.Namespace, skip_test: bool = False) -> dict[str, Any]
         ga_alpha=args.ga_alpha,
         num_workers=args.dasgd_w,
         device=device,
+        use_amp=use_amp,
+        track_c_running=(args.method == "adam_ga" or bool(args.enable_diagnostics)),
     )
 
     batches_per_epoch = (
@@ -419,13 +433,19 @@ def run_sim(args: argparse.Namespace, skip_test: bool = False) -> dict[str, Any]
                 if res["loss"] is not None:
                     train_losses.append(float(res["loss"]))
 
-        val_metrics = evaluate_loader(trainer.model, val_loader, scaler, device)
+        val_metrics = evaluate_loader(trainer.model, val_loader, scaler, device, use_amp=use_amp)
         val_avg = val_metrics["average_1_12"]
         val_mae = float(val_avg["mae"])
         val_rmse = float(val_avg["rmse"])
         val_mape = float(val_avg["mape"])
         train_mae = float(np.mean(train_losses)) if train_losses else float("nan")
         ep_time = time.perf_counter() - ep_start
+
+        if epoch == 1 or epoch % 10 == 0 or epoch == args.epochs:
+            print(
+                f"[EP {epoch}/{args.epochs}] train_mae={train_mae:.4f} val_mae={val_mae:.4f} time={ep_time:.2f}s",
+                flush=True,
+            )
 
         val_mae_hist.append(val_mae)
         updates_hist.append(int(trainer.server_step))
@@ -479,7 +499,7 @@ def run_sim(args: argparse.Namespace, skip_test: bool = False) -> dict[str, Any]
         if ckpt_path.is_file():
             ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
             trainer.model.load_state_dict(ckpt["model_state_dict"])
-        test_metrics = evaluate_loader(trainer.model, test_loader, scaler, device)
+        test_metrics = evaluate_loader(trainer.model, test_loader, scaler, device, use_amp=use_amp)
 
     # Compute stability & update-efficiency metrics (Section IV-C)
     baseline_ref = args.sync_baseline_val_mae

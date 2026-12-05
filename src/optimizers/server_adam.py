@@ -60,6 +60,23 @@ VALID_MODES: tuple[str, ...] = SYNC_MODES + ASYNC_MODES
 FUNCTIONAL_GROUPS: tuple[str, ...] = ("G1", "G2", "G3")
 
 
+def _compute_grad_list_norm(grad_list: list[torch.Tensor]) -> tuple[float, bool]:
+    """Compute global L2 norm of a list of tensors using _foreach_norm + 1 .item() when homogeneous."""
+    if not grad_list:
+        return 0.0, True
+    first_dev = grad_list[0].device
+    same_device = all(g.device == first_dev for g in grad_list)
+    if same_device:
+        norms = torch._foreach_norm(grad_list, ord=2)
+        total_norm = float(torch.linalg.vector_norm(torch.stack(norms).float()).item())
+        return total_norm, True
+
+    total_sq = 0.0
+    for g in grad_list:
+        total_sq += float(torch.sum(g.float() ** 2).item())
+    return math.sqrt(total_sq), False
+
+
 def _clip_grad_dict_(
     grads: dict[str, torch.Tensor],
     max_norm: Optional[float],
@@ -67,14 +84,15 @@ def _clip_grad_dict_(
     """In-place global L2 norm gradient clipping over a dict of gradient tensors."""
     if not grads:
         return 0.0
-    total_sq = 0.0
-    for g in grads.values():
-        total_sq += float(torch.sum(g.detach().float() ** 2).item())
-    total_norm = math.sqrt(total_sq)
+    grad_list = [g.detach() for g in grads.values()]
+    total_norm, same_device = _compute_grad_list_norm(grad_list)
     if max_norm is not None and max_norm > 0.0 and total_norm > max_norm:
         scale = max_norm / (total_norm + 1e-6)
-        for g in grads.values():
-            g.mul_(scale)
+        if same_device:
+            torch._foreach_mul_(grad_list, scale)
+        else:
+            for g in grad_list:
+                g.mul_(scale)
     return total_norm
 
 
@@ -99,6 +117,8 @@ class ServerAdamTrainer:
         gap_eps: float = 1e-8,
         num_workers: Optional[int] = None,
         device: Optional[Union[torch.device, str]] = None,
+        use_amp: bool = False,
+        track_c_running: Optional[bool] = None,
     ) -> None:
         if mode not in VALID_MODES:
             raise ValueError(f"Unknown mode '{mode}'. Expected one of {VALID_MODES}.")
@@ -220,6 +240,62 @@ class ServerAdamTrainer:
         self.applied_staleness: list[int] = []
         self.last_gap_by_group: dict[str, float] = {g: 0.0 for g in PARAMETER_GROUP_ORDER}
 
+        # Optional FP16 autocast (CUDA only; disabled by default) & conditional c_running tracking
+        self.use_amp: bool = bool(use_amp) and (self.device.type == "cuda")
+        self.track_c_running: bool = (
+            (self.mode == "adam_ga") if track_c_running is None else bool(track_c_running)
+        )
+        if self.use_amp:
+            self._grad_scaler: Optional[torch.amp.GradScaler] = torch.amp.GradScaler(
+                "cuda", enabled=True
+            )
+            self._amp_dummy_opt: Optional[torch.optim.Optimizer] = torch.optim.SGD(
+                list(self._worker_param_map.values()), lr=0.0
+            )
+        else:
+            self._grad_scaler = None
+            self._amp_dummy_opt = None
+
+        # Precomputed per-group tensor lists for vectorized torch._foreach_* Adam updates
+        self._group_names: dict[str, list[str]] = {g: [] for g in PARAMETER_GROUP_ORDER}
+        for name in self.param_map:
+            self._group_names[self.param_to_group[name]].append(name)
+        self._group_params: dict[str, list[nn.Parameter]] = {
+            g: [self.param_map[n] for n in names] for g, names in self._group_names.items()
+        }
+        self._group_m: dict[str, list[torch.Tensor]] = {
+            g: [self.m[n] for n in names] for g, names in self._group_names.items()
+        }
+        self._group_r: dict[str, list[torch.Tensor]] = {
+            g: [self.r[n] for n in names] for g, names in self._group_names.items()
+        }
+        self._group_c: dict[str, list[torch.Tensor]] = {
+            g: [self.c_running[n] for n in names] for g, names in self._group_names.items()
+        }
+
+        # Register persistent BN forward_pre_hooks once (toggled via _capture_bn_stats)
+        self._capture_bn_stats: bool = False
+        self._captured_bn_stats: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+        self._bn_hook_handles: list[Any] = []
+        for bn_name, bn_mod in self._worker_bn_modules.items():
+            def _make_bn_hook(layer_name: str):
+                def _pre_hook(_module: nn.Module, inputs: tuple[torch.Tensor, ...]) -> None:
+                    if not self._capture_bn_stats:
+                        return
+                    inp = inputs[0]
+                    with torch.no_grad():
+                        n_elems = inp.shape[0] * inp.shape[2] * inp.shape[3]
+                        b_var, b_mean = torch.var_mean(
+                            inp.float(), dim=(0, 2, 3), unbiased=(n_elems > 1)
+                        )
+                        self._captured_bn_stats[layer_name] = (b_mean.detach(), b_var.detach())
+
+                return _pre_hook
+
+            self._bn_hook_handles.append(
+                bn_mod.register_forward_pre_hook(_make_bn_hook(bn_name))
+            )
+
     @property
     def mean_applied_staleness(self) -> float:
         if not self.applied_staleness:
@@ -295,37 +371,37 @@ class ServerAdamTrainer:
         self._worker_model.train()
         self._worker_model.zero_grad(set_to_none=True)
 
-        bn_stats: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
-        hook_handles: list[Any] = []
-
-        def _make_bn_hook(layer_name: str):
-            def _pre_hook(_module: nn.Module, inputs: tuple[torch.Tensor, ...]) -> None:
-                inp = inputs[0]
-                with torch.no_grad():
-                    n_elems = inp.shape[0] * inp.shape[2] * inp.shape[3]
-                    b_mean = inp.mean(dim=(0, 2, 3)).detach().clone()
-                    b_var = inp.var(dim=(0, 2, 3), unbiased=(n_elems > 1)).detach().clone()
-                    bn_stats[layer_name] = (b_mean, b_var)
-
-            return _pre_hook
-
+        self._captured_bn_stats = {}
+        self._capture_bn_stats = True
         rng_state: Optional[dict[str, torch.Tensor]] = None
         try:
-            for bn_name, bn_mod in self._worker_bn_modules.items():
-                hook_handles.append(bn_mod.register_forward_pre_hook(_make_bn_hook(bn_name)))
-
             x_model, y_speed = prepare_batch(x_batch, y_batch, device=self.device)
             if store_batch:
                 rng_state = {"cpu": torch.get_rng_state()}
                 if self.device.type == "cuda":
                     rng_state["cuda"] = torch.cuda.get_rng_state(self.device)
-            output = self._worker_model(x_model)  # (B, 12, N, 1); internal padding only
-            preds_mph = self.scaler.inverse_transform(output.squeeze(-1))  # (B, 12, N) in mph
+
+            if self.use_amp:
+                with torch.amp.autocast("cuda", dtype=torch.float16):
+                    output = self._worker_model(x_model)  # (B, 12, N, 1); internal padding only
+                preds_mph = self.scaler.inverse_transform(output.float().squeeze(-1))
+            else:
+                output = self._worker_model(x_model)  # (B, 12, N, 1); internal padding only
+                preds_mph = self.scaler.inverse_transform(output.squeeze(-1))  # (B, 12, N) in mph
+
             loss = masked_mae(preds_mph, y_speed, null_val=0.0)
-            loss.backward()
+
+            if self.use_amp:
+                assert self._grad_scaler is not None and self._amp_dummy_opt is not None
+                self._grad_scaler.scale(loss).backward()
+                self._grad_scaler.unscale_(self._amp_dummy_opt)
+            else:
+                loss.backward()
         finally:
-            for handle in hook_handles:
-                handle.remove()
+            self._capture_bn_stats = False
+
+        bn_stats = self._captured_bn_stats
+        self._captured_bn_stats = {}
 
         grads: dict[str, torch.Tensor] = {}
         for name, param in self._worker_param_map.items():
@@ -333,7 +409,14 @@ class ServerAdamTrainer:
                 raise RuntimeError(f"Worker parameter '{name}' received grad=None.")
             grads[name] = param.grad.detach().clone()
 
-        _clip_grad_dict_(grads, self.gradient_clip_norm)
+        if self.use_amp:
+            assert self._grad_scaler is not None and self._amp_dummy_opt is not None
+            self._grad_scaler.step(self._amp_dummy_opt)  # lr=0.0 no-op; tracks overflow state
+            self._grad_scaler.update()
+
+        grad_norm = _clip_grad_dict_(grads, self.gradient_clip_norm)
+        if self.use_amp and not math.isfinite(grad_norm):
+            torch._foreach_zero_(list(grads.values()))
 
         return GradientPacket(
             worker_id=int(worker_id),
@@ -370,7 +453,11 @@ class ServerAdamTrainer:
                 if bn_mod.num_batches_tracked is not None:
                     bn_mod.num_batches_tracked.add_(1)
 
-    def apply_packet(self, packet: GradientPacket) -> dict[str, Any]:
+    def apply_packet(
+        self,
+        packet: GradientPacket,
+        update_c_running: Optional[bool] = None,
+    ) -> dict[str, Any]:
         """Apply an arriving GradientPacket to the server model using 1-based bias-corrected Adam."""
         tau = self.server_step - int(packet.snapshot_version)
         if tau < 0:
@@ -381,13 +468,31 @@ class ServerAdamTrainer:
         if self.mode in SYNC_MODES and tau != 0:
             raise ValueError(f"Mode '{self.mode}' requires staleness == 0, got tau={tau}.")
 
+        # Gather gradients without unnecessary .clone() unless clipping is actually required
         grads: dict[str, torch.Tensor] = {}
         for name, param in self.param_map.items():
             if name not in packet.grads:
                 raise KeyError(f"GradientPacket is missing gradient for parameter '{name}'.")
-            grads[name] = packet.grads[name].detach().to(device=param.device, dtype=param.dtype).clone()
+            g = packet.grads[name].detach()
+            if g.device != param.device or g.dtype != param.dtype:
+                g = g.to(device=param.device, dtype=param.dtype)
+            grads[name] = g
 
-        grad_norm = _clip_grad_dict_(grads, self.gradient_clip_norm)
+        grad_list_all = list(grads.values())
+        grad_norm, same_device = _compute_grad_list_norm(grad_list_all)
+        if (
+            self.gradient_clip_norm is not None
+            and self.gradient_clip_norm > 0.0
+            and grad_norm > self.gradient_clip_norm
+        ):
+            scale = self.gradient_clip_norm / (grad_norm + 1e-6)
+            clipped_list = [g.clone() for g in grad_list_all]
+            if same_device:
+                torch._foreach_mul_(clipped_list, scale)
+            else:
+                for g in clipped_list:
+                    g.mul_(scale)
+            grads = dict(zip(grads.keys(), clipped_list))
 
         # Fold worker BN statistics into server running buffers at application time
         if packet.bn_stats:
@@ -398,39 +503,30 @@ class ServerAdamTrainer:
         beta1, beta2 = self.betas
         bc1 = 1.0 - (beta1 ** t)
         bc2 = 1.0 - (beta2 ** t)
+        sqrt_bc2 = math.sqrt(bc2)
         group_gates = self.compute_group_gates(tau)
+        do_update_c = self.track_c_running if update_c_running is None else bool(update_c_running)
 
         gap_sums: dict[str, float] = {g: 0.0 for g in PARAMETER_GROUP_ORDER}
         gap_counts: dict[str, int] = {g: 0 for g in PARAMETER_GROUP_ORDER}
 
         with torch.no_grad():
-            for name, param in self.param_map.items():
-                group = self.param_to_group[name]
-                g_eff = grads[name]
+            if self.mode == "adam_ga":
+                for name, param in self.param_map.items():
+                    group = self.param_to_group[name]
+                    g_eff = grads[name]
+                    if self.weight_decay != 0.0:
+                        g_eff = g_eff.add(param, alpha=self.weight_decay)
 
-                # Coupled L2 weight decay (consistent with torch.optim.Adam)
-                if self.weight_decay != 0.0:
-                    g_eff = g_eff.add(param, alpha=self.weight_decay)
+                    m_state = self.m[name]
+                    r_state = self.r[name]
+                    m_state.mul_(beta1).add_(g_eff, alpha=1.0 - beta1)
+                    r_state.mul_(beta2).addcmul_(g_eff, g_eff, value=1.0 - beta2)
 
-                m_state = self.m[name]
-                r_state = self.r[name]
+                    m_hat = m_state / bc1
+                    r_hat = r_state / bc2
+                    base_step = m_hat / (torch.sqrt(r_hat) + self.adam_eps)
 
-                if self.mode == "dasgd":
-                    w_f = float(self.num_workers)
-                    alpha = w_f / (float(tau) + w_f)
-                    gamma = float(tau) / (float(tau) + w_f)
-                    g_eff = g_eff.mul(alpha).add(m_state, alpha=gamma)
-
-                # Update shared server Adam moments
-                m_state.mul_(beta1).add_(g_eff, alpha=1.0 - beta1)
-                r_state.mul_(beta2).addcmul_(g_eff, g_eff, value=1.0 - beta2)
-
-                # 1-based bias correction (t = s + 1)
-                m_hat = m_state / bc1
-                r_hat = r_state / bc2
-                base_step = m_hat / (torch.sqrt(r_hat) + self.adam_eps)
-
-                if self.mode == "adam_ga":
                     if (
                         tau > 0
                         and s > 0
@@ -448,16 +544,58 @@ class ServerAdamTrainer:
                         gap_counts[group] += int(gap.numel())
                     else:
                         delta = -self.lr * base_step
-                else:
-                    gate = group_gates[group]
-                    delta = -self.lr * gate * base_step
 
-                param.add_(delta)
+                    param.add_(delta)
 
-                # Update exact running average C_j of |delta_theta_j| over t = s + 1 steps
-                abs_update = delta.abs()
-                c_state = self.c_running[name]
-                c_state.mul_(float(s) / float(t)).add_(abs_update, alpha=1.0 / float(t))
+                    abs_update = delta.abs()
+                    c_state = self.c_running[name]
+                    c_state.mul_(float(s) / float(t)).add_(abs_update, alpha=1.0 / float(t))
+            else:
+                # Vectorized torch._foreach_* Adam update per group (G1, G2, G3, C)
+                is_dasgd = self.mode == "dasgd"
+                if is_dasgd:
+                    w_f = float(self.num_workers)
+                    dasgd_alpha = w_f / (float(tau) + w_f)
+                    dasgd_gamma = float(tau) / (float(tau) + w_f)
+
+                for group in PARAMETER_GROUP_ORDER:
+                    names = self._group_names[group]
+                    if not names:
+                        continue
+                    params_g = self._group_params[group]
+                    m_g = self._group_m[group]
+                    r_g = self._group_r[group]
+                    g_list = [grads[n] for n in names]
+
+                    if self.weight_decay != 0.0:
+                        g_eff = torch._foreach_add(g_list, params_g, alpha=self.weight_decay)
+                    else:
+                        g_eff = g_list
+
+                    if is_dasgd:
+                        g_eff = torch._foreach_mul(g_eff, dasgd_alpha)
+                        torch._foreach_add_(g_eff, m_g, alpha=dasgd_gamma)
+
+                    torch._foreach_mul_(m_g, beta1)
+                    torch._foreach_add_(m_g, g_eff, alpha=1.0 - beta1)
+                    torch._foreach_mul_(r_g, beta2)
+                    torch._foreach_addcmul_(r_g, g_eff, g_eff, value=1.0 - beta2)
+
+                    denom = torch._foreach_sqrt(r_g)
+                    torch._foreach_div_(denom, sqrt_bc2)
+                    torch._foreach_add_(denom, self.adam_eps)
+
+                    step_size = -self.lr * group_gates[group] / bc1
+                    if do_update_c:
+                        deltas = torch._foreach_div(m_g, denom)
+                        torch._foreach_mul_(deltas, step_size)
+                        torch._foreach_add_(params_g, deltas)
+                        abs_deltas = torch._foreach_abs(deltas)
+                        c_g = self._group_c[group]
+                        torch._foreach_mul_(c_g, float(s) / float(t))
+                        torch._foreach_add_(c_g, abs_deltas, alpha=1.0 / float(t))
+                    else:
+                        torch._foreach_addcdiv_(params_g, m_g, denom, value=step_size)
 
         self.last_gap_by_group = {
             g: (gap_sums[g] / gap_counts[g] if gap_counts[g] > 0 else 0.0)
@@ -517,7 +655,8 @@ class ServerAdamTrainer:
         if pre_apply_hook is not None:
             pre_apply_hook(self, ready_packet)
 
-        result = self.apply_packet(ready_packet)
+        need_c = True if (store_batch or pre_apply_hook is not None) else None
+        result = self.apply_packet(ready_packet, update_c_running=need_c)
         self.schedule.record_applied(result["staleness"], worker_id=ready_packet.worker_id)
         return result
 
