@@ -36,6 +36,7 @@ class GradientPacket:
     batch_x: Optional[torch.Tensor] = None
     batch_y: Optional[torch.Tensor] = None
     arrival_time: Optional[float] = None
+    rng_state: Optional[dict[str, torch.Tensor]] = None
 
 
 def capture_model_snapshot(model: nn.Module, version: int) -> ModelSnapshot:

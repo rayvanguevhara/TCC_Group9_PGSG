@@ -1,10 +1,21 @@
-"""Component-level staleness diagnostics (Phase 2).
+"""Component-level staleness diagnostics (Eqs. 10-16) and stability metrics (Section IV-C)."""
 
-Planned modules:
-- Gradient alignment: cosine similarity (CS, Eq. 10) and relative gradient error (RGE, Eq. 11)
-- Functional drift: layer-wise G2/G3 drift (Eq. 12) and G1 adjacency/propagation drift (DA/DP, Eqs. 13a-13b)
-- Parameter displacement: group-level relative displacement (PD, Eq. 15) and Gap-Aware GAP (Eq. 16)
-- One-step counterfactual validation-loss impact (delta_L_val, Eq. 14)
-"""
+from .hooks import CSV_FIELDNAMES, ComponentDiagnosticsHook, build_diagnostic_steps
+from .stability import (
+    compute_stability_metrics,
+    is_diverged,
+    sd10_val_mae,
+    spike_count,
+    updates_to_target,
+)
 
-__all__: list[str] = []
+__all__ = [
+    "CSV_FIELDNAMES",
+    "ComponentDiagnosticsHook",
+    "build_diagnostic_steps",
+    "compute_stability_metrics",
+    "is_diverged",
+    "sd10_val_mae",
+    "spike_count",
+    "updates_to_target",
+]

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 import numpy as np
 import torch
@@ -309,11 +309,16 @@ class ServerAdamTrainer:
 
             return _pre_hook
 
+        rng_state: Optional[dict[str, torch.Tensor]] = None
         try:
             for bn_name, bn_mod in self._worker_bn_modules.items():
                 hook_handles.append(bn_mod.register_forward_pre_hook(_make_bn_hook(bn_name)))
 
             x_model, y_speed = prepare_batch(x_batch, y_batch, device=self.device)
+            if store_batch:
+                rng_state = {"cpu": torch.get_rng_state()}
+                if self.device.type == "cuda":
+                    rng_state["cuda"] = torch.cuda.get_rng_state(self.device)
             output = self._worker_model(x_model)  # (B, 12, N, 1); internal padding only
             preds_mph = self.scaler.inverse_transform(output.squeeze(-1))  # (B, 12, N) in mph
             loss = masked_mae(preds_mph, y_speed, null_val=0.0)
@@ -339,6 +344,7 @@ class ServerAdamTrainer:
             snapshot_params=snap.params,
             batch_x=x_model.detach().clone() if store_batch else None,
             batch_y=y_speed.detach().clone() if store_batch else None,
+            rng_state=rng_state,
         )
 
     def _fold_bn_stats(
@@ -485,6 +491,7 @@ class ServerAdamTrainer:
         x_batch: Any,
         y_batch: Any,
         store_batch: bool = False,
+        pre_apply_hook: Optional[Callable[["ServerAdamTrainer", GradientPacket], Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Dispatch one worker mini-batch through the attached schedule and apply ready packet."""
         if self.schedule is None:
@@ -507,16 +514,24 @@ class ServerAdamTrainer:
         if ready_packet is None:
             return None
 
+        if pre_apply_hook is not None:
+            pre_apply_hook(self, ready_packet)
+
         result = self.apply_packet(ready_packet)
         self.schedule.record_applied(result["staleness"], worker_id=ready_packet.worker_id)
         return result
 
-    def flush(self) -> list[dict[str, Any]]:
+    def flush(
+        self,
+        pre_apply_hook: Optional[Callable[["ServerAdamTrainer", GradientPacket], Any]] = None,
+    ) -> list[dict[str, Any]]:
         """Drain and apply all remaining queued packets from the attached schedule."""
         if self.schedule is None:
             return []
         results: list[dict[str, Any]] = []
         for pkt in self.schedule.flush():
+            if pre_apply_hook is not None:
+                pre_apply_hook(self, pkt)
             res = self.apply_packet(pkt)
             self.schedule.record_applied(res["staleness"], worker_id=pkt.worker_id)
             results.append(res)
