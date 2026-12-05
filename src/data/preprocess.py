@@ -83,7 +83,7 @@ def read_traffic_h5(h5_path: Union[str, Path], key: Optional[str] = None) -> pd.
 
     try:
         df = pd.read_hdf(path, key=key) if key is not None else pd.read_hdf(path)
-    except ImportError:
+    except (ImportError, ValueError, KeyError, OSError):
         df = _read_pytables_with_h5py(path, key=key)
 
     if not isinstance(df, pd.DataFrame):
