@@ -1,0 +1,52 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+.conda/
+
+# Testing & linting caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Raw & processed datasets (large binary files)
+data/raw/
+data/processed/
+*.h5
+*.hdf5
+*.npz
+*.pkl
+
+# Checkpoints, experiment outputs, and logs
+checkpoints/
+results/
+outputs/
+logs/
+runs/
+wandb/
+*.pt
+*.pth
+*.ckpt
+
+# IDE & OS artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.env

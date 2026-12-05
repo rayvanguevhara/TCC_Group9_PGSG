@@ -1,0 +1,83 @@
+{
+  "schema_version": "1.0",
+  "datasets": {
+    "METR-LA": {
+      "name": "METR-LA",
+      "description": "Los Angeles highway traffic speed observations (207 loop-detector sensors, 5-minute intervals).",
+      "num_nodes": 207,
+      "sampling_interval_minutes": 5,
+      "in_dim": 2,
+      "input_features": ["speed_mph", "time_in_day"],
+      "out_dim": 12,
+      "seq_length_x": 12,
+      "seq_length_y": 12,
+      "y_start": 1,
+      "split_strategy": "chronological",
+      "split_ratios": {
+        "train": 0.7,
+        "val": 0.1,
+        "test": 0.2
+      },
+      "missing_value": 0.0,
+      "normalization": {
+        "method": "z_score",
+        "fit_split": "train",
+        "normalize_input_channels": [0],
+        "preserve_input_channels": [1],
+        "preserve_target_original_scale": true,
+        "notes": "Only input speed channel x[..., 0] is z-score normalized using train-split mean and std. time_in_day x[..., 1] and target y remain in original scale (mph) so missing 0.0 values stay exact 0.0 without float32 round-trip distortion."
+      },
+      "adj_type": "doubletransition",
+      "eval_horizons": [3, 6, 12],
+      "raw_h5_path": "data/raw/metr-la.h5",
+      "adj_pkl_path": "data/raw/adj_mx.pkl",
+      "processed_dir": "data/processed/METR-LA",
+      "expected_active_params": {
+        "G1": 4140,
+        "G2": 33280,
+        "G3": 57600,
+        "C": 205932,
+        "total": 300952
+      }
+    },
+    "PEMS-BAY": {
+      "name": "PEMS-BAY",
+      "description": "San Francisco Bay Area highway traffic speed observations (325 sensors, 5-minute intervals).",
+      "num_nodes": 325,
+      "sampling_interval_minutes": 5,
+      "in_dim": 2,
+      "input_features": ["speed_mph", "time_in_day"],
+      "out_dim": 12,
+      "seq_length_x": 12,
+      "seq_length_y": 12,
+      "y_start": 1,
+      "split_strategy": "chronological",
+      "split_ratios": {
+        "train": 0.7,
+        "val": 0.1,
+        "test": 0.2
+      },
+      "missing_value": 0.0,
+      "normalization": {
+        "method": "z_score",
+        "fit_split": "train",
+        "normalize_input_channels": [0],
+        "preserve_input_channels": [1],
+        "preserve_target_original_scale": true,
+        "notes": "Only input speed channel x[..., 0] is z-score normalized using train-split mean and std. time_in_day x[..., 1] and target y remain in original scale (mph) so missing 0.0 values stay exact 0.0 without float32 round-trip distortion."
+      },
+      "adj_type": "doubletransition",
+      "eval_horizons": [3, 6, 12],
+      "raw_h5_path": "data/raw/pems-bay.h5",
+      "adj_pkl_path": "data/raw/adj_mx_bay.pkl",
+      "processed_dir": "data/processed/PEMS-BAY",
+      "expected_active_params": {
+        "G1": 6500,
+        "G2": 33280,
+        "G3": 57600,
+        "C": 205932,
+        "total": 303312
+      }
+    }
+  }
+}

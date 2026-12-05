@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.0",
+  "project": "TCC_Group9_PGSG",
+  "paper_title": "Component-Wise Gradient Staleness in Asynchronous Graph WaveNet Training for Traffic Forecasting",
+  "primary_datasets": ["METR-LA", "PEMS-BAY"],
+  "model": {
+    "architecture": "gwnet",
+    "blocks": 4,
+    "layers_per_block": 2,
+    "total_layers": 8,
+    "dilations": [1, 2, 1, 2, 1, 2, 1, 2],
+    "receptive_field": 13,
+    "in_dim": 2,
+    "out_dim": 12,
+    "hidden_dim": 32,
+    "residual_channels": 32,
+    "dilation_channels": 32,
+    "skip_channels": 256,
+    "end_channels": 512,
+    "kernel_size": 2,
+    "diffusion_order": 2,
+    "node_emb_dim": 10,
+    "dropout": 0.3,
+    "gcn_bool": true,
+    "addaptadj": true,
+    "adj_type": "doubletransition",
+    "internal_temporal_padding_only": true,
+    "fix_dead_residual_convs": true,
+    "skip_after_st_block": true
+  },
+  "parameter_groups": {
+    "functional_groups": ["G1", "G2", "G3"],
+    "control_group": "C",
+    "definitions": {
+      "G1": "Adaptive graph structure node embeddings (nodevec1, nodevec2)",
+      "G2": "Gated dilated temporal convolutions (filter_convs, gate_convs)",
+      "G3": "Graph-convolutional MLP feature transformations (gconv[i].mlp)",
+      "C": "Control set (start_conv, skip_convs, bn affine, end_conv_1, end_conv_2; residual_convs only when GCN path is inactive)"
+    },
+    "enforce_disjoint_exhaustive_partition": true,
+    "enforce_zero_dead_parameters": true
+  },
+  "training": {
+    "batch_size": 64,
+    "epochs_equivalent": 100,
+    "budget_unit": "server_updates",
+    "optimizer": "Adam",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "betas": [0.9, 0.999],
+    "adam_eps": 1e-8,
+    "grad_clip_norm": 5.0,
+    "loss": "masked_mae",
+    "missing_value": 0.0,
+    "bn_handling": "worker_batch_stats_server_ema_buffers",
+    "seeds": [42, 123, 456, 789, 2026]
+  },
+  "staleness_schedules": {
+    "fixed_delay": {
+      "name": "fixed_delay_fifo",
+      "description": "FIFO delay queue equivalent in steady state to round-robin across W = tau + 1 logical workers.",
+      "tau_values": [0, 1, 2, 4, 8, 16],
+      "logical_workers_formula": "tau + 1"
+    },
+    "stochastic_delay": {
+      "name": "stochastic_heterogeneous_workers",
+      "description": "Varying packet staleness across updates representing heterogeneous worker speeds.",
+      "tau_min": 0,
+      "tau_max": 8,
+      "mean_delay_target": 4.0,
+      "support": [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    }
+  },
+  "diagnostics": {
+    "schedule": "fixed_delay",
+    "probe_batch_size": 64,
+    "counterfactual_val_subset_size": 1024,
+    "num_events_per_run": 200,
+    "event_spacing": "evenly_spaced",
+    "eps": 1e-8,
+    "eval_mode_for_probe_and_counterfactual": true,
+    "metrics": {
+      "gradient_alignment": ["CS", "RGE"],
+      "functional_drift": {
+        "G1": ["DA", "DP"],
+        "G2": ["FD"],
+        "G3": ["FD"],
+        "primary_g1_stat_metric": "DP"
+      },
+      "parameter_displacement": ["PD", "GAP"],
+      "counterfactual_impact": ["delta_L_val"]
+    },
+    "statistical_analysis": {
+      "rq1_contrast_correction": "holm",
+      "alpha": 0.05,
+      "rq2_mixed_effects_models": {
+        "M0": "tau + logPD + logGAP + group + dataset",
+        "M1": "M0 + FD_residual",
+        "M2": "M1 + FD_residual:group"
+      },
+      "vif_flag_threshold": 5.0,
+      "rq2b_correlation": "spearman"
+    }
+  },
+  "methods": {
+    "sync_adam": {
+      "category": "reference",
+      "schedule": "fixed_delay",
+      "tau": 0,
+      "control_attenuated": false,
+      "requires_tuning": false
+    },
+    "async_adam": {
+      "category": "baseline",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "control_attenuated": false,
+      "requires_tuning": false
+    },
+    "staleness_aware_adam": {
+      "category": "baseline",
+      "description": "Global inverse-age scaling baseline inspired by Zhang et al. (IJCAI 2016).",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "control_attenuated": false,
+      "requires_tuning": false
+    },
+    "global_scaled_adam": {
+      "category": "baseline",
+      "description": "Special case of PGSG-Adam with shared coefficient lambda_G1 = lambda_G2 = lambda_G3.",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "control_attenuated": false,
+      "requires_tuning": true
+    },
+    "adam_ga": {
+      "category": "baseline",
+      "description": "Parameter-wise Gap-Aware Adam (Barkai et al., ICLR 2020).",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "control_attenuated": false,
+      "requires_tuning": true
+    },
+    "dyn_adj_async": {
+      "category": "baseline",
+      "description": "Stale-gradient dynamic adjustment baseline (Tan et al., Inf. Sci. 2024).",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "control_attenuated": false,
+      "requires_tuning": true
+    },
+    "pgsg_adam": {
+      "category": "proposed",
+      "description": "Parameter-Group-Specific Staleness-Gated Adam with h_k(tau) = exp(-lambda_k * tau) for G1/G2/G3 and unattenuated control set C.",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "gating_function": "exp(-lambda_k * tau)",
+      "control_attenuated": false,
+      "requires_tuning": true
+    },
+    "const_mult_ablation_sync": {
+      "category": "ablation",
+      "description": "Constant per-group learning-rate multipliers c_k without staleness term under synchronous training.",
+      "schedule": "fixed_delay",
+      "tau": 0,
+      "control_attenuated": false,
+      "requires_tuning": true
+    },
+    "const_mult_ablation_async": {
+      "category": "ablation",
+      "description": "Constant per-group learning-rate multipliers c_k without staleness term under asynchronous training.",
+      "schedules": ["fixed_delay", "stochastic_delay"],
+      "control_attenuated": false,
+      "requires_tuning": true
+    }
+  },
+  "hyperparameter_tuning": {
+    "lambda_grid": [0.0, 0.025, 0.05, 0.1, 0.2, 0.4],
+    "n_tune_trials": 12,
+    "tuning_budget_fraction": 0.2,
+    "tuning_epochs_equivalent": 20,
+    "selection_split": "val",
+    "selection_metric": "masked_mae",
+    "test_set_strictly_held_out": true
+  },
+  "evaluation": {
+    "forecasting_metrics": ["masked_mae", "masked_rmse", "masked_mape"],
+    "mape_unit": "percent",
+    "report_horizons": [3, 6, 12],
+    "average_horizons": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "stability_and_efficiency_metrics": [
+      "val_loss_tail_std",
+      "loss_spike_count",
+      "diverged_runs",
+      "updates_to_target_mae"
+    ],
+    "paired_comparison_across_seeds": true
+  }
+}
