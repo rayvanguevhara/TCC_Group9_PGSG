@@ -467,6 +467,13 @@ def run_kaggle_async(args: argparse.Namespace) -> dict[str, Any]:
                     "train_wall_s": round(ep_train_s, 4),
                 }
             )
+            print(
+                f"[KAGGLE EP] {args.method} seed={args.seed} | "
+                f"ep {epoch:03d}/{args.epochs} | "
+                f"val_mae={val_mae:.4f} (best={best_val_mae:.4f}) | "
+                f"ep_s={ep_train_s:.1f}s | total_s={total_train_wall_s:.1f}s",
+                flush=True,
+            )
     finally:
         for q in task_queues:
             try:
