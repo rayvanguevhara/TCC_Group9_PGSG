@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 import numpy as np
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -214,6 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--speed_ratios", type=str, default=None)
     p.add_argument("--group_tie", type=str, default="none")
     p.add_argument("--max_train_batches", type=int, default=None)
+    p.add_argument("--amp", action="store_true", default=False, help="Enable FP16 autocast on CUDA")
     p.add_argument("--device", type=str, default="auto")
     return p
 
@@ -222,6 +224,10 @@ def run_tune(args: argparse.Namespace) -> dict[str, Any]:
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = resolve_device(args.device)
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.set_float32_matmul_precision("high")
+    use_amp = bool(getattr(args, "amp", False))
     manifest_path = write_env_manifest(out_dir, device)
 
     data = load_dataset(args.data_dir, batch_size=args.batch_size)
@@ -278,6 +284,7 @@ def run_tune(args: argparse.Namespace) -> dict[str, Any]:
             },
             num_workers=cand["dasgd_w"],
             device=device,
+            use_amp=use_amp,
         )
 
         best_val_mae = float("inf")
@@ -292,7 +299,7 @@ def run_tune(args: argparse.Namespace) -> dict[str, Any]:
             if epoch == args.epochs:
                 trainer.flush()
 
-            val_metrics = evaluate_loader(trainer.model, val_loader, scaler, device)
+            val_metrics = evaluate_loader(trainer.model, val_loader, scaler, device, use_amp=use_amp)
             val_mae = float(val_metrics["average_1_12"]["mae"])
             final_val_mae = val_mae
             if math.isfinite(val_mae) and val_mae < best_val_mae:
@@ -324,6 +331,12 @@ def run_tune(args: argparse.Namespace) -> dict[str, Any]:
             "elapsed_s": round(elapsed_s, 4),
         }
         trial_rows.append(row)
+        print(
+            f"[TUNE TRIAL {trial_idx + 1}/{len(candidates)}] {args.method} | "
+            f"best_val_mae={best_val_mae:.4f} | mean_tau={mean_staleness:.3f} | "
+            f"elapsed={elapsed_s:.1f}s",
+            flush=True,
+        )
         if best_row is None or best_val_mae < float(best_row["best_val_mae"]):
             best_row = row
 
@@ -342,6 +355,7 @@ def run_tune(args: argparse.Namespace) -> dict[str, Any]:
         "num_trials": len(trial_rows),
         "epochs": args.epochs,
         "seed": args.seed,
+        "use_amp": use_amp,
         "best_trial_idx": int(best_row["trial_idx"]),
         "best_val_mae": float(best_row["best_val_mae"]),
         "mean_staleness": float(best_row["mean_staleness"]),
