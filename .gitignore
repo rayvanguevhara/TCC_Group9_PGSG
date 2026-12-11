@@ -23,7 +23,7 @@ htmlcov/
 # Jupyter
 .ipynb_checkpoints/
 
-# Raw & processed datasets (large binary files)
+# Raw & processed datasets (large binary files; link via Google Drive / DCRNN)
 data/raw/
 data/processed/
 *.h5
@@ -31,22 +31,39 @@ data/processed/
 *.npz
 *.pkl
 
-# Checkpoints, experiment outputs, and logs
+# Raw checkpoints, experiment logs, and temporary output folders
+# Note: results/tables/, results/figures/, and results/README.md ARE tracked!
 checkpoints/
-results/
+results/raw_logs/
+results/results/
+results/rq1_rq2/
+results/rq3/
+results/stage_a/
+results/stage_b/
+results/tuning/
+results/analysis/
 outputs/
 logs/
 runs/
 wandb/
+from gdrive/
+local_archive/
+modal_*_out/
+rq3_*/
+stage_b_*/
+upload_lokal_*/
 *.pt
 *.pth
 *.ckpt
+*.zip
 
-# IDE & OS artifacts
+# IDE, OS, Office temp locks & credentials
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 *.swp
 *.swo
+~$*.docx
 .env
+kaggle.json
