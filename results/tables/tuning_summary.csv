@@ -1,0 +1,6 @@
+method,method_label,schedule,num_trials,epochs_per_trial,best_trial_idx,best_val_mae,mean_trial_val_mae,worst_trial_val_mae,lambda_g1,lambda_g2,lambda_g3,const_g1,const_g2,const_g3,dasgd_w,total_tuning_wall_s
+global_exp_adam,Global Exp-Adam,event_driven_w4,12,20,3,3.198451,3.2559264166666666,3.320372,0.109091,0.109091,0.109091,1.0,1.0,1.0,,13013.841299999998
+pgsg_adam,PGSG-Adam,event_driven_w4,12,20,6,3.202068,3.264999166666667,3.339412,0.4,0.05,0.1,1.0,1.0,1.0,,13205.620399999998
+dasgd,DASGD,event_driven_w4,12,20,4,3.148649,3.220891833333333,3.310396,0.0,0.0,0.0,1.0,1.0,1.0,5.0,13103.1088
+async_const_mult,Async Const-Mult,event_driven_w4,12,20,3,3.21048,3.2784409166666673,3.361634,0.2,0.2,0.2,0.548812,0.548812,0.548812,,13244.422199999999
+sync_const_mult,Sync Const-Mult,fixed_tau0,12,20,10,2.880368,2.9022629166666665,2.919088,0.025,0.05,0.2,0.927743,0.860708,0.548812,,13039.279600000002

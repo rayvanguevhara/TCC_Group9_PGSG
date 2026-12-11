@@ -1,0 +1,16 @@
+\begin{table}[t]
+\centering
+\caption{Reference Hyperparameter Tuning Summary (METR-LA, W=4 Stochastic, 20 Epochs)}
+\label{tab:tuning}
+\begin{tabular}{lrrrrrrrrrrrrrrrr}
+\toprule
+method & method\_label & schedule & num\_trials & epochs\_per\_trial & best\_trial\_idx & best\_val\_mae & mean\_trial\_val\_mae & worst\_trial\_val\_mae & lambda\_g1 & lambda\_g2 & lambda\_g3 & const\_g1 & const\_g2 & const\_g3 & dasgd\_w & total\_tuning\_wall\_s \\
+\midrule
+global\_exp\_adam & Global Exp-Adam & event\_driven\_w4 & 12 & 20 & 3 & 3.1985 & 3.2559 & 3.3204 & 0.1091 & 0.1091 & 0.1091 & 1.0000 & 1.0000 & 1.0000 & -- & 13013.8413 \\
+pgsg\_adam & PGSG-Adam & event\_driven\_w4 & 12 & 20 & 6 & 3.2021 & 3.2650 & 3.3394 & 0.4000 & 0.0500 & 0.1000 & 1.0000 & 1.0000 & 1.0000 & -- & 13205.6204 \\
+dasgd & DASGD & event\_driven\_w4 & 12 & 20 & 4 & 3.1486 & 3.2209 & 3.3104 & 0.0000 & 0.0000 & 0.0000 & 1.0000 & 1.0000 & 1.0000 & 5.0000 & 13103.1088 \\
+async\_const\_mult & Async Const-Mult & event\_driven\_w4 & 12 & 20 & 3 & 3.2105 & 3.2784 & 3.3616 & 0.2000 & 0.2000 & 0.2000 & 0.5488 & 0.5488 & 0.5488 & -- & 13244.4222 \\
+sync\_const\_mult & Sync Const-Mult & fixed\_tau0 & 12 & 20 & 10 & 2.8804 & 2.9023 & 2.9191 & 0.0250 & 0.0500 & 0.2000 & 0.9277 & 0.8607 & 0.5488 & -- & 13039.2796 \\
+\bottomrule
+\end{tabular}
+\end{table}
