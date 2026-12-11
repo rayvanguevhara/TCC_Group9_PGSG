@@ -73,7 +73,7 @@ BATCHES = {
         ("staleness_aware", "event_driven_w4", 0, 3, 100),
         ("adam_ga", "event_driven_w4", 0, 3, 100),
     ],
-    # 4) Cadangan PEMS-BAY fixed tau=8 seed 1 (6 run) jika butuh backup Teman 3
+    # 4) Full PEMS-BAY fixed tau=8 seed 1 batch (6 parallel runs on L4)
     "TAU8_SEED1": [
         ("pgsg_adam", "fixed", 8, 1, 100),
         ("global_exp_adam", "fixed", 8, 1, 100),

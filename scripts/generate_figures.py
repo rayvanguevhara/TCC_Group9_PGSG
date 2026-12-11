@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publication-quality IEEE figure generator (300 DPI PNG + PDF) for TCC Group 9.
 
-Generates Fig. 2 through Fig. 5 strictly aligned with Team_Writing_Brief.md:
+Generates Fig. 2 through Fig. 5 for the IEEE manuscript:
   - fig2_rq1_component_diagnostics.{png,pdf}
   - fig3_rq2_drift_and_degradation.{png,pdf}
   - fig4_rq3_optimizer_comparison.{png,pdf}
