@@ -1,14 +1,26 @@
 {
   "schema_version": "1.0",
   "project": "TCC_Group9_PGSG",
-  "paper_title": "Component-Wise Gradient Staleness in Asynchronous Graph WaveNet Training for Traffic Forecasting",
-  "primary_datasets": ["METR-LA", "PEMS-BAY"],
+  "paper_title": "Component-Wise Gradient Staleness in Asynchronous Graph WaveNet: Functional-Drift Diagnostics for Traffic Forecasting",
+  "primary_datasets": [
+    "METR-LA",
+    "PEMS-BAY"
+  ],
   "model": {
     "architecture": "gwnet",
     "blocks": 4,
     "layers_per_block": 2,
     "total_layers": 8,
-    "dilations": [1, 2, 1, 2, 1, 2, 1, 2],
+    "dilations": [
+      1,
+      2,
+      1,
+      2,
+      1,
+      2,
+      1,
+      2
+    ],
     "receptive_field": 13,
     "in_dim": 2,
     "out_dim": 12,
@@ -29,7 +41,11 @@
     "skip_after_st_block": true
   },
   "parameter_groups": {
-    "functional_groups": ["G1", "G2", "G3"],
+    "functional_groups": [
+      "G1",
+      "G2",
+      "G3"
+    ],
     "control_group": "C",
     "definitions": {
       "G1": "Adaptive graph structure node embeddings (nodevec1, nodevec2)",
@@ -47,28 +63,77 @@
     "optimizer": "Adam",
     "learning_rate": 0.001,
     "weight_decay": 0.0001,
-    "betas": [0.9, 0.999],
-    "adam_eps": 1e-8,
+    "betas": [
+      0.9,
+      0.999
+    ],
+    "adam_eps": 1e-08,
     "grad_clip_norm": 5.0,
     "loss": "masked_mae",
     "missing_value": 0.0,
     "bn_handling": "worker_batch_stats_server_ema_buffers",
-    "seeds": [42, 123, 456, 789, 2026]
+    "seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "rq1_rq2_seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "rq3_seeds": [
+      1,
+      2,
+      3
+    ],
+    "cloud_stage_ab_seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "amp_full_runs": true,
+    "amp_tuning_trials": false
   },
   "staleness_schedules": {
     "fixed_delay": {
       "name": "fixed_delay_fifo",
       "description": "FIFO delay queue equivalent in steady state to round-robin across W = tau + 1 logical workers.",
-      "tau_values": [0, 1, 2, 4, 8, 16],
+      "tau_values": [
+        0,
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
       "logical_workers_formula": "tau + 1"
     },
     "stochastic_delay": {
-      "name": "stochastic_heterogeneous_workers",
-      "description": "Varying packet staleness across updates representing heterogeneous worker speeds.",
-      "tau_min": 0,
-      "tau_max": 8,
-      "mean_delay_target": 4.0,
-      "support": [0, 1, 2, 3, 4, 5, 6, 7, 8]
+      "name": "event_driven_w4",
+      "description": "Event-driven heterogeneous worker simulator (W=4) with lognormal step durations, calibrated against physical Kaggle 2xT4 Stage A runs (mean staleness E[tau] ~ 3.0).",
+      "num_workers": 4,
+      "speed_ratios": [
+        1.0,
+        0.85,
+        0.7,
+        0.55
+      ],
+      "jitter_cv": 0.25,
+      "distribution": "lognormal",
+      "expected_staleness": 3.0,
+      "calibrated_to_physical_slowdowns": [
+        1.0,
+        1.18,
+        1.43,
+        1.82
+      ]
     }
   },
   "diagnostics": {
@@ -77,18 +142,33 @@
     "counterfactual_val_subset_size": 1024,
     "num_events_per_run": 200,
     "event_spacing": "evenly_spaced",
-    "eps": 1e-8,
+    "eps": 1e-08,
     "eval_mode_for_probe_and_counterfactual": true,
     "metrics": {
-      "gradient_alignment": ["CS", "RGE"],
+      "gradient_alignment": [
+        "CS",
+        "RGE"
+      ],
       "functional_drift": {
-        "G1": ["DA", "DP"],
-        "G2": ["FD"],
-        "G3": ["FD"],
+        "G1": [
+          "DA",
+          "DP"
+        ],
+        "G2": [
+          "FD"
+        ],
+        "G3": [
+          "FD"
+        ],
         "primary_g1_stat_metric": "DP"
       },
-      "parameter_displacement": ["PD", "GAP"],
-      "counterfactual_impact": ["delta_L_val"]
+      "parameter_displacement": [
+        "PD",
+        "GAP"
+      ],
+      "counterfactual_impact": [
+        "delta_L_val"
+      ]
     },
     "statistical_analysis": {
       "rq1_contrast_correction": "holm",
@@ -112,64 +192,113 @@
     },
     "async_adam": {
       "category": "baseline",
-      "schedules": ["fixed_delay", "stochastic_delay"],
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
       "control_attenuated": false,
       "requires_tuning": false
     },
     "staleness_aware_adam": {
       "category": "baseline",
-      "description": "Global inverse-age scaling baseline inspired by Zhang et al. (IJCAI 2016).",
-      "schedules": ["fixed_delay", "stochastic_delay"],
-      "control_attenuated": false,
+      "description": "Global inverse-age scaling h(tau)=1/(1+tau) (Zhang et al., IJCAI 2016) applied to all active params incl. C.",
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
+      "control_attenuated": true,
       "requires_tuning": false
     },
-    "global_scaled_adam": {
+    "global_exp_adam": {
       "category": "baseline",
-      "description": "Special case of PGSG-Adam with shared coefficient lambda_G1 = lambda_G2 = lambda_G3.",
-      "schedules": ["fixed_delay", "stochastic_delay"],
+      "description": "Global exponential gating exp(-lambda*tau) on G1/G2/G3 with unattenuated control set C.",
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
       "control_attenuated": false,
-      "requires_tuning": true
+      "requires_tuning": true,
+      "tuned_params": {
+        "lambda": 0.109091
+      }
     },
     "adam_ga": {
       "category": "baseline",
-      "description": "Parameter-wise Gap-Aware Adam (Barkai et al., ICLR 2020).",
-      "schedules": ["fixed_delay", "stochastic_delay"],
-      "control_attenuated": false,
-      "requires_tuning": true
+      "description": "Parameter-wise Gap-Aware Adam (Barkai et al., ICLR 2020) applied to all active params incl. C.",
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
+      "control_attenuated": true,
+      "requires_tuning": false
     },
     "dyn_adj_async": {
       "category": "baseline",
-      "description": "Stale-gradient dynamic adjustment baseline (Tan et al., Inf. Sci. 2024).",
-      "schedules": ["fixed_delay", "stochastic_delay"],
-      "control_attenuated": false,
-      "requires_tuning": true
+      "description": "Stale-gradient dynamic adjustment DASGD (Tan et al., Inf. Sci. 2024) adapted to server Adam across all active params incl. C.",
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
+      "control_attenuated": true,
+      "requires_tuning": true,
+      "tuned_params": {
+        "dasgd_w": 5
+      }
     },
     "pgsg_adam": {
       "category": "proposed",
-      "description": "Parameter-Group-Specific Staleness-Gated Adam with h_k(tau) = exp(-lambda_k * tau) for G1/G2/G3 and unattenuated control set C.",
-      "schedules": ["fixed_delay", "stochastic_delay"],
+      "description": "Parameter-Group-Specific Staleness-Gated Adam with h_k(tau) = exp(-lambda_k * tau) for G1/G2/G3 and unattenuated C.",
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
       "gating_function": "exp(-lambda_k * tau)",
       "control_attenuated": false,
-      "requires_tuning": true
+      "requires_tuning": true,
+      "tuned_params": {
+        "lambda_g1": 0.4,
+        "lambda_g2": 0.05,
+        "lambda_g3": 0.1
+      }
     },
     "const_mult_ablation_sync": {
       "category": "ablation",
-      "description": "Constant per-group learning-rate multipliers c_k without staleness term under synchronous training.",
+      "description": "Constant per-group learning-rate multipliers c_k without staleness term under synchronous training (tau=0).",
       "schedule": "fixed_delay",
       "tau": 0,
       "control_attenuated": false,
-      "requires_tuning": true
+      "requires_tuning": true,
+      "tuned_params": {
+        "const_g1": 0.927743,
+        "const_g2": 0.860708,
+        "const_g3": 0.548812
+      }
     },
     "const_mult_ablation_async": {
       "category": "ablation",
-      "description": "Constant per-group learning-rate multipliers c_k without staleness term under asynchronous training.",
-      "schedules": ["fixed_delay", "stochastic_delay"],
+      "description": "Constant per-group learning-rate multipliers c_k = exp(-lambda_k * E[tau]) without dynamic staleness gating.",
+      "schedules": [
+        "fixed_delay",
+        "event_driven_w4"
+      ],
       "control_attenuated": false,
-      "requires_tuning": true
+      "requires_tuning": true,
+      "tuned_params": {
+        "const_g1": 0.548812,
+        "const_g2": 0.548812,
+        "const_g3": 0.548812
+      }
     }
   },
   "hyperparameter_tuning": {
-    "lambda_grid": [0.0, 0.025, 0.05, 0.1, 0.2, 0.4],
+    "lambda_grid": [
+      0.0,
+      0.025,
+      0.05,
+      0.1,
+      0.2,
+      0.4
+    ],
     "n_tune_trials": 12,
     "tuning_budget_fraction": 0.2,
     "tuning_epochs_equivalent": 20,
@@ -178,10 +307,31 @@
     "test_set_strictly_held_out": true
   },
   "evaluation": {
-    "forecasting_metrics": ["masked_mae", "masked_rmse", "masked_mape"],
+    "forecasting_metrics": [
+      "masked_mae",
+      "masked_rmse",
+      "masked_mape"
+    ],
     "mape_unit": "percent",
-    "report_horizons": [3, 6, 12],
-    "average_horizons": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "report_horizons": [
+      3,
+      6,
+      12
+    ],
+    "average_horizons": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
     "stability_and_efficiency_metrics": [
       "val_loss_tail_std",
       "loss_spike_count",
@@ -189,5 +339,37 @@
       "updates_to_target_mae"
     ],
     "paired_comparison_across_seeds": true
+  },
+  "physical_cloud_validation": {
+    "platform": "Kaggle Cloud (2x Tesla T4 14.6 GB/GPU, 4 vCPUs, 31.3 GB RAM)",
+    "dataset": "METR-LA",
+    "num_workers": 4,
+    "worker_devices": [
+      "cuda:0",
+      "cuda:1",
+      "cuda:0",
+      "cuda:1"
+    ],
+    "server_device": "cuda:0",
+    "worker_slowdowns": [
+      1.0,
+      1.18,
+      1.43,
+      1.82
+    ],
+    "stage_a_methods": [
+      "sync_bsp",
+      "plain_async"
+    ],
+    "stage_b_methods": [
+      "pgsg_adam"
+    ],
+    "seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
   }
 }
